@@ -1,4 +1,658 @@
 <!DOCTYPE html>
 <html lang="en">
-...
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>I have something for you</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: #faf8f4;
+    font-family: Georgia, "Times New Roman", serif;
+  }
+  #intro {
+    position: fixed;
+    inset: 0;
+    display: grid;
+    place-items: center;
+    background: #faf8f4;
+    z-index: 5;
+    transition: background 0.9s ease, opacity 0.9s ease;
+  }
+  #start {
+    position: relative;
+    border: 2px solid #1c1d21;
+    color: #1c1d21;
+    background: #faf8f4;
+    padding: 17px 27px;
+    font: 600 17px Arial, sans-serif;
+    letter-spacing: 0.03em;
+    cursor: pointer;
+    box-shadow: 5px 5px 0 #1c1d21;
+    transform: translateX(-120vw);
+    animation: arrive 1.15s cubic-bezier(0.2, 0.8, 0.2, 1) 0.25s forwards;
+  }
+  #start::after { content: "↗"; margin-left: 14px; font-size: 20px; }
+  #start:hover { background: #1c1d21; color: #faf8f4; box-shadow: 5px 5px 0 #9ea4b0; }
+  @keyframes arrive {
+    0% { transform: translateX(-120vw) translateY(0); }
+    55% { transform: translateX(0) translateY(-23px); }
+    72% { transform: translateX(0) translateY(0); }
+    86% { transform: translateX(0) translateY(-9px); }
+    100% { transform: translateX(0) translateY(0); }
+  }
+  #intro small {
+    position: absolute;
+    bottom: 11vh;
+    color: #777;
+    font: 11px Arial, sans-serif;
+    letter-spacing: 0.24em;
+    text-transform: uppercase;
+  }
+  #scene {
+    position: fixed;
+    inset: 0;
+    opacity: 0;
+    background: #faf8f4;
+    transition: opacity 0.9s ease;
+  }
+  #scene.show { opacity: 1; }
+  #canvas {
+    display: block;
+    width: 100%;
+    height: 100%;
+  }
+  #grain {
+    position: fixed;
+    inset: 0;
+    pointer-events: none;
+    z-index: 2;
+    opacity: 0;
+    mix-blend-mode: multiply;
+    background-repeat: repeat;
+    background-size: 180px 180px;
+    transition: opacity 1s ease;
+  }
+  #scene.show + #grain { opacity: 0.22; }
+  #hint {
+    position: fixed;
+    z-index: 4;
+    top: 25px;
+    right: 28px;
+    color: #6b7280;
+    font: 10px Arial, sans-serif;
+    letter-spacing: 0.2em;
+  }
+  #message {
+    position: fixed;
+    z-index: 3;
+    left: 50%;
+    bottom: 5.5%;
+    transform: translate(-50%, 16px);
+    color: #242938;
+    text-align: center;
+    opacity: 0;
+    transition: opacity 1.4s ease, transform 1.4s ease;
+    width: min(90vw, 700px);
+    pointer-events: none;
+  }
+  #message.visible {
+    opacity: 1;
+    transform: translate(-50%, 0);
+  }
+  #message h1 {
+    margin: 0 0 6px;
+    font-size: clamp(26px, 4.6vw, 46px);
+    font-weight: 400;
+    letter-spacing: 0.02em;
+  }
+  #message p {
+    margin: 0;
+    color: #5b657a;
+    font: 11px Arial, sans-serif;
+    letter-spacing: 0.28em;
+    text-transform: uppercase;
+  }
+  @media (max-width: 600px) {
+    #message { bottom: 4.5%; }
+    #message p { letter-spacing: 0.16em; }
+  }
+</style>
+</head>
+<body>
+  <div id="intro">
+    <button id="start">I have something for you</button>
+    <small>tap to begin</small>
+  </div>
+  <div id="scene">
+    <canvas id="canvas"></canvas>
+  </div>
+  <div id="grain"></div>
+  <div id="hint">A SMALL SURPRISE</div>
+  <div id="message">
+    <h1>I got this much.</h1>
+    <p>And I wanted you to have it.</p>
+  </div>
+
+<script>
+const intro = document.querySelector('#intro');
+const sceneEl = document.querySelector('#scene');
+const grainEl = document.querySelector('#grain');
+const startBtn = document.querySelector('#start');
+const hint = document.querySelector('#hint');
+const message = document.querySelector('#message');
+const canvas = document.querySelector('#canvas');
+const ctx = canvas.getContext('2d');
+
+const TORNADO_DURATION = 4.0;
+const ASSEMBLE_DURATION = 1.6;
+
+let W = 0, H = 0, DPR = 1;
+let started = false;
+let phase = 0;
+let phaseStart = 0;
+let messageShown = false;
+
+let flowerCanvas = null;
+let particles = [];
+
+function mulberry32(a) {
+  return function() {
+    let t = a += 0x6D2B79F5;
+    t = Math.imul(t ^ t >>> 15, t | 1);
+    t ^= t + Math.imul(t ^ t >>> 7, t | 61);
+    return ((t ^ t >>> 14) >>> 0) / 4294967296;
+  };
+}
+
+function lerp(a, b, t) {
+  return a + (b - a) * t;
+}
+
+function clamp01(v) {
+  return Math.max(0, Math.min(1, v));
+}
+
+// Blend RGB tuples for smooth left-to-right blue -> violet colored-pencil transition
+function mixRGB(c1, c2, t, alpha = 1) {
+  const u = clamp01(t);
+  const r = Math.round(lerp(c1[0], c2[0], u));
+  const g = Math.round(lerp(c1[1], c2[1], u));
+  const b = Math.round(lerp(c1[2], c2[2], u));
+  return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+}
+
+function buildPaperGrain() {
+  const c = document.createElement('canvas');
+  c.width = 180;
+  c.height = 180;
+  const gctx = c.getContext('2d');
+  const img = gctx.createImageData(180, 180);
+  const rng = mulberry32(9917);
+  for (let i = 0; i < img.data.length; i += 4) {
+    const v = 205 + Math.floor(rng() * 48);
+    img.data[i] = v;
+    img.data[i + 1] = v - 2;
+    img.data[i + 2] = v - 6;
+    img.data[i + 3] = 255;
+  }
+  gctx.putImageData(img, 0, 0);
+  grainEl.style.backgroundImage = `url(${c.toDataURL('image/png')})`;
+}
+
+// Colored-pencil hatch strokes inside a closed path
+function pencilHatch(fctx, angle, spacing, length, color, alpha, rng) {
+  fctx.save();
+  fctx.rotate(angle);
+  fctx.strokeStyle = color;
+  fctx.globalAlpha = alpha;
+  fctx.lineWidth = 0.85;
+  for (let y = -length * 0.9; y <= length * 0.6; y += spacing) {
+    const jitter = (rng() - 0.5) * spacing * 0.45;
+    const span = length * (0.45 + rng() * 0.55);
+    fctx.beginPath();
+    fctx.moveTo(-span * 0.5, y + jitter);
+    fctx.quadraticCurveTo(0, y + jitter + (rng() - 0.5) * 2.2, span * 0.5, y + jitter);
+    fctx.stroke();
+  }
+  fctx.restore();
+}
+
+// Parametric serrated hydrangea leaf matching the drawing's jagged teeth
+function traceSerratedLeaf(fctx, len, wid, teeth, rng) {
+  const steps = 110;
+  fctx.beginPath();
+  for (let i = 0; i <= steps; i++) {
+    const s = i / steps;
+    const env = Math.pow(Math.sin(Math.PI * s), 0.62) * (1 - 0.16 * s);
+    const toothWave = Math.abs(Math.sin(Math.PI * teeth * s));
+    const tooth = 0.78 + 0.34 * Math.pow(toothWave, 0.55);
+    const curveY = -s * len + Math.sin(s * Math.PI) * len * 0.08;
+    const x = env * tooth * wid + (rng() - 0.5) * 1.4;
+    if (i === 0) fctx.moveTo(x, curveY);
+    else fctx.lineTo(x, curveY);
+  }
+  const tipY = -len * 1.06;
+  fctx.lineTo((rng() - 0.5) * 2, tipY);
+  for (let i = steps; i >= 0; i--) {
+    const s = i / steps;
+    const env = Math.pow(Math.sin(Math.PI * s), 0.62) * (1 - 0.16 * s);
+    const toothWave = Math.abs(Math.sin(Math.PI * teeth * s));
+    const tooth = 0.78 + 0.34 * Math.pow(toothWave, 0.55);
+    const curveY = -s * len + Math.sin(s * Math.PI) * len * 0.08;
+    const x = -(env * tooth * wid) + (rng() - 0.5) * 1.4;
+    fctx.lineTo(x, curveY);
+  }
+  fctx.closePath();
+}
+
+function drawPencilLeaf(fctx, x, y, len, wid, angle, flip, rng) {
+  fctx.save();
+  fctx.translate(x, y);
+  fctx.rotate(angle);
+  if (flip) fctx.scale(-1, 1);
+
+  traceSerratedLeaf(fctx, len, wid, 14, rng);
+
+  // Soft watercolor base wash
+  const wash = fctx.createLinearGradient(0, 0, wid * 0.4, -len);
+  wash.addColorStop(0, 'rgba(72, 92, 42, 0.72)');
+  wash.addColorStop(0.35, 'rgba(128, 160, 62, 0.62)');
+  wash.addColorStop(0.75, 'rgba(66, 104, 46, 0.76)');
+  wash.addColorStop(1, 'rgba(38, 66, 32, 0.85)');
+  fctx.fillStyle = wash;
+  fctx.fill();
+
+  fctx.save();
+  fctx.clip();
+
+  // Layered green colored-pencil strokes along leaf veins
+  for (let i = 1; i <= 11; i++) {
+    const s = i / 12.2;
+    const y0 = -s * len + Math.sin(s * Math.PI) * len * 0.08;
+    const span = Math.pow(Math.sin(Math.PI * s), 0.62) * wid * 1.05;
+    for (const side of [-1, 1]) {
+      fctx.strokeStyle = i % 2 === 0 ? 'rgba(42, 74, 34, 0.48)' : 'rgba(148, 178, 72, 0.42)';
+      fctx.lineWidth = 1.15;
+      fctx.beginPath();
+      fctx.moveTo(0, y0 + len * 0.04);
+      fctx.quadraticCurveTo(side * span * 0.55, y0 - len * 0.03, side * span * 1.15, y0 - len * 0.14);
+      fctx.stroke();
+    }
+  }
+
+  // Pale-yellow/cream patches like sunlit blotches in the drawing
+  for (let b = 0; b < 4; b++) {
+    const bx = (rng() - 0.5) * wid * 1.1;
+    const by = -len * (0.25 + rng() * 0.55);
+    const br = wid * (0.25 + rng() * 0.22);
+    const g = fctx.createRadialGradient(bx, by, 1, bx, by, br);
+    g.addColorStop(0, 'rgba(218, 224, 145, 0.34)');
+    g.addColorStop(1, 'rgba(218, 224, 145, 0)');
+    fctx.fillStyle = g;
+    fctx.beginPath();
+    fctx.arc(bx, by, br, 0, Math.PI * 2);
+    fctx.fill();
+  }
+
+  // Subtle watercolor dewdrop on leaf
+  const dx = wid * (0.2 + rng() * 0.25);
+  const dy = -len * (0.38 + rng() * 0.25);
+  const dr = Math.max(4, wid * 0.095);
+  fctx.fillStyle = 'rgba(255, 255, 255, 0.42)';
+  fctx.beginPath();
+  fctx.ellipse(dx, dy, dr * 1.1, dr * 0.85, -0.3, 0, Math.PI * 2);
+  fctx.fill();
+  fctx.strokeStyle = 'rgba(35, 58, 28, 0.45)';
+  fctx.lineWidth = 0.8;
+  fctx.stroke();
+
+  fctx.restore();
+
+  // Central cream/olive rib
+  fctx.strokeStyle = 'rgba(212, 222, 166, 0.72)';
+  fctx.lineWidth = 2.1;
+  fctx.beginPath();
+  fctx.moveTo(0, 0);
+  fctx.quadraticCurveTo(wid * 0.05, -len * 0.52, 0, -len * 1.02);
+  fctx.stroke();
+
+  // Fine dark pencil outline
+  traceSerratedLeaf(fctx, len, wid, 14, rng);
+  fctx.strokeStyle = 'rgba(34, 52, 26, 0.65)';
+  fctx.lineWidth = 1.0;
+  fctx.stroke();
+
+  fctx.restore();
+}
+
+// Hand-drawn 4-lobed hydrangea floret with colored-pencil texture & left-to-right gradient
+function drawPencilFloret(fctx, x, y, radius, rot, xNorm, yNorm, rng) {
+  const skyBlue = [138, 178, 240];
+  const periwinkle = [118, 134, 222];
+  const violet = [134, 98, 204];
+  const deepIndigo = [64, 48, 128];
+
+  const hMix = clamp01(xNorm * 0.5 + 0.5);
+  const baseRGB = hMix < 0.55
+    ? [
+        lerp(skyBlue[0], periwinkle[0], hMix / 0.55),
+        lerp(skyBlue[1], periwinkle[1], hMix / 0.55),
+        lerp(skyBlue[2], periwinkle[2], hMix / 0.55)
+      ]
+    : [
+        lerp(periwinkle[0], violet[0], (hMix - 0.55) / 0.45),
+        lerp(periwinkle[1], violet[1], (hMix - 0.55) / 0.45),
+        lerp(periwinkle[2], violet[2], (hMix - 0.55) / 0.45)
+      ];
+
+  fctx.save();
+  fctx.translate(x, y);
+  fctx.rotate(rot);
+
+  // Soft purple/blue shadow behind the floret
+  fctx.fillStyle = mixRGB(deepIndigo, [38, 46, 98], hMix, 0.24);
+  fctx.beginPath();
+  fctx.arc(1.5, 2.5, radius * 0.92, 0, Math.PI * 2);
+  fctx.fill();
+
+  for (let p = 0; p < 4; p++) {
+    fctx.save();
+    fctx.rotate(p * (Math.PI / 2) + (rng() - 0.5) * 0.22);
+
+    const pLen = radius * (0.86 + rng() * 0.26);
+    const pWid = radius * (0.58 + rng() * 0.16);
+
+    // Polar-inspired 4-lobed sepal with hand-drawn ruffling
+    fctx.beginPath();
+    fctx.moveTo(0, 0);
+    fctx.bezierCurveTo(pWid * 0.95, -pLen * 0.15, pWid * 1.15, -pLen * 0.65, pWid * 0.35, -pLen * 0.94);
+    fctx.quadraticCurveTo(0, -pLen * 1.08, -pWid * 0.35, -pLen * 0.94);
+    fctx.bezierCurveTo(-pWid * 1.15, -pLen * 0.65, -pWid * 0.95, -pLen * 0.15, 0, 0);
+    fctx.closePath();
+
+    // Translucent watercolor petal fill
+    const g = fctx.createRadialGradient(0, -pLen * 0.08, 1, 0, -pLen * 0.55, pLen);
+    g.addColorStop(0, 'rgba(235, 240, 255, 0.85)');
+    g.addColorStop(0.32, mixRGB(baseRGB, [255, 255, 255], 0.14, 0.78));
+    g.addColorStop(0.82, mixRGB(baseRGB, deepIndigo, 0.38, 0.72));
+    g.addColorStop(1, mixRGB(deepIndigo, violet, hMix, 0.62));
+    fctx.fillStyle = g;
+    fctx.fill();
+
+    // Clip to petal for directional colored-pencil strokes
+    fctx.save();
+    fctx.clip();
+    pencilHatch(
+      fctx,
+      -0.35 + (rng() - 0.5) * 0.3,
+      2.3,
+      pLen * 0.95,
+      hMix > 0.5 ? 'rgba(78, 52, 145, 0.42)' : 'rgba(66, 108, 196, 0.38)',
+      0.42,
+      rng
+    );
+    // Fine radiating veins
+    fctx.strokeStyle = 'rgba(244, 248, 255, 0.42)';
+    fctx.lineWidth = 0.7;
+    for (let v = -1; v <= 1; v++) {
+      fctx.beginPath();
+      fctx.moveTo(0, -2);
+      fctx.quadraticCurveTo(v * pWid * 0.32, -pLen * 0.5, v * pWid * 0.2, -pLen * 0.88);
+      fctx.stroke();
+    }
+    fctx.restore();
+
+    // Soft pencil edge
+    fctx.strokeStyle = mixRGB(deepIndigo, [45, 62, 118], 1 - hMix, 0.44);
+    fctx.lineWidth = 0.75;
+    fctx.stroke();
+
+    fctx.restore();
+  }
+
+  // Pale/white-tinted floret center
+  const cr = Math.max(2.1, radius * 0.16);
+  fctx.fillStyle = 'rgba(248, 250, 255, 0.92)';
+  fctx.beginPath();
+  fctx.arc(0, 0, cr, 0, Math.PI * 2);
+  fctx.fill();
+  fctx.strokeStyle = 'rgba(78, 68, 130, 0.38)';
+  fctx.lineWidth = 0.6;
+  fctx.stroke();
+
+  fctx.restore();
+
+  return {
+    r: baseRGB[0],
+    g: baseRGB[1],
+    b: baseRGB[2]
+  };
+}
+
+function preRenderDrawingAndAnchors() {
+  flowerCanvas = document.createElement('canvas');
+  flowerCanvas.width = W * DPR;
+  flowerCanvas.height = H * DPR;
+  const fctx = flowerCanvas.getContext('2d');
+  fctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+
+  // Warm white paper background
+  fctx.fillStyle = '#faf8f4';
+  fctx.fillRect(0, 0, W, H);
+
+  const cx = W * 0.5;
+  const cy = H * 0.34;
+  const R = Math.min(W, H) * 0.255;
+  const rng = mulberry32(20261227);
+
+  // Mottled colored-pencil stem
+  fctx.save();
+  fctx.lineCap = 'round';
+  const stemTopY = cy + R * 0.62;
+  const stemBotY = cy + R * 2.15;
+  for (let s = 0; s < 7; s++) {
+    const ox = (s - 3) * (R * 0.014);
+    fctx.strokeStyle = s % 3 === 0 ? 'rgba(84, 58, 38, 0.72)'
+      : s % 2 === 0 ? 'rgba(68, 108, 48, 0.72)'
+      : 'rgba(132, 162, 68, 0.62)';
+    fctx.lineWidth = Math.max(2.2, R * 0.022);
+    fctx.beginPath();
+    fctx.moveTo(cx + ox, stemTopY);
+    fctx.quadraticCurveTo(cx + ox * 0.8, (stemTopY + stemBotY) * 0.5, cx + ox * 0.3, stemBotY);
+    fctx.stroke();
+  }
+  fctx.restore();
+
+  // Small bracts right beneath the hydrangea dome
+  drawPencilLeaf(fctx, cx - R * 0.14, cy + R * 0.82, R * 0.44, R * 0.16, -2.55, false, rng);
+  drawPencilLeaf(fctx, cx + R * 0.14, cy + R * 0.84, R * 0.42, R * 0.15, 2.58, true, rng);
+
+  // Two large opposite serrated leaves extending down-left and down-right
+  drawPencilLeaf(fctx, cx - R * 0.06, cy + R * 1.38, R * 1.52, R * 0.42, -2.18, false, rng);
+  drawPencilLeaf(fctx, cx + R * 0.06, cy + R * 1.42, R * 1.34, R * 0.38, 2.12, true, rng);
+
+  // Soft overcast watercolor under-wash for the dome
+  const domeWash = fctx.createRadialGradient(cx - R * 0.25, cy - R * 0.2, R * 0.1, cx + R * 0.15, cy, R * 1.15);
+  domeWash.addColorStop(0, 'rgba(148, 188, 245, 0.38)');
+  domeWash.addColorStop(0.55, 'rgba(116, 118, 214, 0.34)');
+  domeWash.addColorStop(1, 'rgba(66, 46, 124, 0.22)');
+  fctx.fillStyle = domeWash;
+  fctx.beginPath();
+  fctx.ellipse(cx, cy, R * 1.06, R * 0.94, 0, 0, Math.PI * 2);
+  fctx.fill();
+
+  // Dense layered florets forming the dome silhouette
+  const anchors = [];
+  const florets = [];
+  const total = 112;
+  const golden = Math.PI * (3 - Math.sqrt(5));
+
+  for (let i = 0; i < total; i++) {
+    const t = (i + 0.5) / total;
+    const angle = i * golden;
+    const dist = Math.sqrt(t);
+    const xNorm = Math.cos(angle) * dist;
+    const yNorm = Math.sin(angle) * dist * 0.86;
+    const domeCurve = Math.sqrt(Math.max(0, 1 - dist * dist));
+
+    const fx = cx + xNorm * R * 1.02 + (rng() - 0.5) * R * 0.08;
+    const fy = cy + yNorm * R * 0.96 - domeCurve * R * 0.14 + (rng() - 0.5) * R * 0.07;
+
+    florets.push({
+      x: fx,
+      y: fy,
+      xNorm,
+      yNorm,
+      depth: domeCurve + rng() * 0.25,
+      radius: R * (0.14 + rng() * 0.065),
+      rot: rng() * Math.PI * 2
+    });
+  }
+
+  florets.sort((a, b) => a.depth - b.depth);
+
+  for (let i = 0; i < florets.length; i++) {
+    const f = florets[i];
+    const rgb = drawPencilFloret(fctx, f.x, f.y, f.radius, f.rot, f.xNorm, f.yNorm, rng);
+    anchors.push({
+      x: f.x,
+      y: f.y,
+      color: `rgb(${Math.round(rgb.r)}, ${Math.round(rgb.g)}, ${Math.round(rgb.b)})`
+    });
+  }
+
+  return anchors;
+}
+
+function initParticles(anchors) {
+  particles = [];
+  const count = Math.min(720, Math.max(420, anchors.length * 6));
+  const cx = W * 0.5;
+  const cy = H * 0.42;
+
+  for (let i = 0; i < count; i++) {
+    const a = anchors[i % anchors.length];
+    particles.push({
+      angle: Math.random() * Math.PI * 2,
+      radius: 45 + Math.random() * Math.min(W, H) * 0.42,
+      yOff: (Math.random() - 0.5) * Math.min(W, H) * 0.56,
+      speed: 1.3 + Math.random() * 2.2,
+      size: 2 + Math.random() * 2.6,
+      tx: a.x + (Math.random() - 0.5) * 14,
+      ty: a.y + (Math.random() - 0.5) * 14,
+      color: a.color,
+      cx, cy
+    });
+  }
+}
+
+function resize() {
+  DPR = Math.min(window.devicePixelRatio || 1, 1.5);
+  W = window.innerWidth;
+  H = window.innerHeight;
+  canvas.width = W * DPR;
+  canvas.height = H * DPR;
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  if (started) {
+    const anchors = preRenderDrawingAndAnchors();
+    if (phase < 3) initParticles(anchors);
+  }
+}
+
+function animate(now) {
+  requestAnimationFrame(animate);
+  const elapsed = (now - phaseStart) * 0.001;
+
+  ctx.fillStyle = '#faf8f4';
+  ctx.fillRect(0, 0, W, H);
+
+  if (phase === 1) {
+    const p = Math.min(elapsed / TORNADO_DURATION, 1);
+    const funnel = p * p;
+
+    for (let i = 0; i < particles.length; i++) {
+      const pt = particles[i];
+      const a = pt.angle + elapsed * pt.speed * (1 + p * 1.8);
+      const r = pt.radius * (1 - funnel * 0.68);
+      const sx = pt.cx + Math.cos(a) * r;
+      const sy = pt.cy + Math.sin(a) * r * 0.45 + pt.yOff * (1 - funnel * 0.78);
+
+      const blend = Math.max(0, (p - 0.72) / 0.28);
+      const be = blend * blend;
+      const x = sx + (pt.tx - sx) * be;
+      const y = sy + (pt.ty - sy) * be;
+
+      ctx.fillStyle = pt.color;
+      ctx.fillRect(x - pt.size * 0.5, y - pt.size * 0.5, pt.size, pt.size);
+    }
+
+    if (p >= 1) {
+      phase = 2;
+      phaseStart = now;
+    }
+  } else if (phase === 2) {
+    const p = Math.min(elapsed / ASSEMBLE_DURATION, 1);
+    const ease = 1 - Math.pow(1 - p, 3);
+
+    ctx.save();
+    ctx.globalAlpha = ease;
+    ctx.drawImage(flowerCanvas, 0, 0, W, H);
+    ctx.restore();
+
+    const pAlpha = 1 - ease;
+    if (pAlpha > 0.01) {
+      ctx.save();
+      ctx.globalAlpha = pAlpha;
+      for (let i = 0; i < particles.length; i++) {
+        const pt = particles[i];
+        const s = pt.size * (1 - ease * 0.6);
+        ctx.fillStyle = pt.color;
+        ctx.fillRect(pt.tx - s * 0.5, pt.ty - s * 0.5, s, s);
+      }
+      ctx.restore();
+    }
+
+    if (p >= 1) {
+      phase = 3;
+      if (!messageShown) {
+        messageShown = true;
+        message.classList.add('visible');
+      }
+    }
+  } else if (phase === 3) {
+    ctx.drawImage(flowerCanvas, 0, 0, W, H);
+  }
+}
+
+function begin() {
+  if (started) return;
+  started = true;
+  intro.style.opacity = '0';
+  intro.style.background = '#faf8f4';
+  hint.style.color = '#6b7280';
+
+  buildPaperGrain();
+  resize();
+  const anchors = preRenderDrawingAndAnchors();
+  initParticles(anchors);
+
+  setTimeout(() => {
+    intro.style.display = 'none';
+    sceneEl.classList.add('show');
+  }, 750);
+
+  phase = 1;
+  phaseStart = performance.now();
+  requestAnimationFrame(animate);
+}
+
+startBtn.addEventListener('click', begin);
+window.addEventListener('resize', resize);
+</script>
+</body>
 </html>
